@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NotesBuddy – Turn notes into revision</title>
+<style>
+  :root{--ink:#1d2540;--muted:#5d667d;--bg:#f1f4f9;--card:#fff;--line:#d8deea;--main:#3b5bdb;--good:#1f9d6b;--bad:#d64545}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+  header{background:var(--main);color:#fff;padding:28px 20px}
+  header h1{margin:0;font-size:30px}
+  header p{margin:6px 0 0;opacity:.9}
+  main{max-width:860px;margin:auto;padding:24px 16px 60px}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:20px}
+  textarea{width:100%;min-height:170px;padding:12px;font:inherit;border:1.5px solid var(--line);border-radius:10px;resize:vertical}
+  button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:11px 20px;cursor:pointer;background:var(--main);color:#fff}
+  button.ghost{background:transparent;color:var(--main);border:2px solid var(--main)}
+  button:hover{opacity:.9}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  .tabs{display:flex;gap:8px;margin-bottom:16px}
+  .tabs button{background:#fff;color:var(--ink);border:1.5px solid var(--line)}
+  .tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .meta{color:var(--muted);font-size:14px}
+  .chip{display:inline-block;background:#e6ecff;color:var(--main);border-radius:99px;padding:3px 12px;margin:3px 4px 3px 0;font-weight:600;font-size:14px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+  .fc{background:#fff8e1;border:1.5px solid #f0d98a;border-radius:12px;padding:16px;min-height:140px;cursor:pointer}
+  .fc.flipped{background:#e3f7ee;border-color:#9bd9bb}
+  .opt{display:block;width:100%;text-align:left;background:#fff;color:var(--ink);border:1.5px solid var(--line);margin:8px 0}
+  .opt.right{background:#d9f5e7;border-color:var(--good)}
+  .opt.wrong{background:#fde2e2;border-color:var(--bad)}
+  .q{font-size:19px;font-weight:600}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>📚 NotesBuddy</h1>
+  <p>Paste your notes. Get a summary, flashcards and a quiz in seconds.</p>
+</header>
+
+<main>
+  <div class="box">
+    <label for="notes"><b>Your notes</b> (English works best)</label>
+    <textarea id="notes" placeholder="Paste a chapter, a lecture note or an article here..."></textarea>
+    <div class="row">
+      <button onclick="generate()">Generate study material</button>
+      <button class="ghost" onclick="loadSample()">Try a sample</button>
+      <button class="ghost" onclick="clearAll()">Clear</button>
+    </div>
+    <p id="msg" class="meta"></p>
+  </div>
+
+  <div id="results" class="hidden">
+    <div class="tabs">
+      <button data-tab="summary" class="on">Summary</button>
+      <button data-tab="cards">Flashcards</button>
+      <button data-tab="quizTab">Quiz</button>
+    </div>
+
+    <div id="summary" class="box"></div>
+    <div id="cards" class="box hidden"></div>
+    <div id="quizTab" class="box hidden"><div id="quiz"></div></div>
+  </div>
+</main>
+
+<script>
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const shuffle = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(p => p[1]);
+
+// Common words we ignore when looking for important words
+const STOP = new Set(("the a an and or but if then of to in on at for with by from as is are was were be been being it its " +
+  "this that these those which who whom what when where why how not no can could may might will would should have has had " +
+  "do does did into than also such their there they them he she we you your our his her about over under between during " +
+  "after before more most other some any each many much very just only both because while through using used use").split(" "));
+
+let cards = [];   // flashcards
+let keyTerms = []; // important words
+
+/* ---------- 1. split notes into sentences ---------- */
+function getSentences(text) {
+  text = text.replace(/\s+/g, " ").trim();
+  if (!/[.!?]$/.test(text)) text += ".";
+  const parts = text.match(/[^.!?]+[.!?]+/g) || [];
+  return parts.map(s => s.trim()).filter(s => s.split(" ").length >= 6);
+}
+
+/* ---------- 2. count how often each word appears ---------- */
+function wordsOf(s) {
+  return (s.toLowerCase().match(/\p{L}{4,}/gu) || []).filter(w => !STOP.has(w));
+}
+
+/* ---------- 3. main function ---------- */
+function generate() {
+  const text = $("notes").value.trim();
+  if (text.split(/\s+/).length < 40) {
+    $("msg").textContent = "Please paste at least a few sentences (about 40 words or more).";
+    return;
+  }
+  const sents = getSentences(text);
+  if (sents.length < 3) {
+    $("msg").textContent = "Could not find enough full sentences. Try pasting more text.";
+    return;
+  }
+  $("msg").textContent = "";
+
+  // word frequency
+  const freq = {};
+  sents.forEach(s => wordsOf(s).forEach(w => freq[w] = (freq[w] || 0) + 1));
+
+  // score every sentence: more important words = higher score
+  const scored = sents.map((s, i) => {
+    const w = wordsOf(s);
+    const score = w.reduce((t, x) => t + freq[x], 0) / Math.sqrt(w.length || 1);
+    return { s, i, score };
+  }).sort((a, b) => b.score - a.score);
+
+  // key terms = most frequent important words
+  keyTerms = Object.keys(freq).sort((a, b) => freq[b] - freq[a]).slice(0, 10);
+
+  // summary = best sentences, shown in their original order
+  const k = Math.min(5, Math.max(2, Math.round(sents.length * 0.3)));
+  const top = scored.slice(0, k).sort((a, b) => a.i - b.i);
+  $("summary").innerHTML =
+    "<h3>Summary</h3><ul>" + top.map(x => "<li>" + esc(x.s) + "</li>").join("") + "</ul>" +
+    "<h3>Key terms</h3><p>" + keyTerms.map(t => '<span class="chip">' + esc(t) + "</span>").join("") + "</p>" +
+    '<p class="meta">Shortened from ' + sents.length + " sentences to " + k + ".</p>";
+
+  // flashcards = hide the most important word in a sentence
+  cards = [];
+  for (const x of scored.slice(0, 10)) {
+    const term = wordsOf(x.s).filter(w => w.length >= 5).sort((a, b) => freq[b] - freq[a])[0];
+    if (!term) continue;
+    const rx = new RegExp(term, "i");
+    const match = x.s.match(rx);
+    if (!match) continue;
+    cards.push({ front: x.s.replace(rx, "_____"), term: match[0].toLowerCase(), full: x.s });
+  }
+  renderCards();
+  startQuiz();
+
+  $("results").classList.remove("hidden");
+  showTab("summary");
+}
+
+/* ---------- 4. flashcards ---------- */
+function renderCards() {
+  if (!cards.length) { $("cards").innerHTML = "<p>Not enough material for flashcards.</p>"; return; }
+  $("cards").innerHTML = '<p class="meta">Click a card to reveal the answer.</p><div class="cards">' +
+    cards.map(c => '<div class="fc" onclick="flip(this)" data-front="' + esc(c.front) + '" data-back="' + esc(c.term + " — " + c.full) + '">' +
+      "<b>Fill in the blank</b><p>" + esc(c.front) + "</p></div>").join("") + "</div>";
+}
+function flip(el) {
+  const on = el.classList.toggle("flipped");
+  el.innerHTML = on
+    ? "<b>Answer</b><p>" + el.dataset.back.replace(/^(.*?) — /, "<u>$1</u> — ") + "</p>"
+    : "<b>Fill in the blank</b><p>" + el.dataset.front + "</p>";
+}
+
+/* ---------- 5. quiz ---------- */
+let Q = [], qi = 0, score = 0;
+function startQuiz() {
+  const pool = [...new Set([...cards.map(c => c.term), ...keyTerms])];
+  Q = cards.map(c => {
+    const wrong = shuffle(pool.filter(t => t !== c.term)).slice(0, 3);
+    return { text: c.front, ans: c.term, full: c.full, opts: shuffle([c.term, ...wrong]) };
+  });
+  qi = 0; score = 0;
+  showQ();
+}
+function showQ() {
+  const box = $("quiz");
+  if (!Q.length) { box.innerHTML = "<p>Not enough material for a quiz.</p>"; return; }
+  if (qi >= Q.length) {
+    box.innerHTML = "<h3>Your score: " + score + " / " + Q.length + "</h3>" +
+      "<p>" + (score >= Q.length * 0.7 ? "Great job! 🎉" : "Keep revising — try again! 💪") + "</p>" +
+      '<button onclick="startQuiz()">Try again</button>';
+    return;
+  }
+  const q = Q[qi];
+  box.innerHTML = '<p class="meta">Question ' + (qi + 1) + " of " + Q.length + "</p>" +
+    '<p class="q">' + esc(q.text) + "</p>" +
+    q.opts.map(o => '<button class="opt" data-o="' + esc(o) + '">' + esc(o) + "</button>").join("") +
+    '<div id="fb"></div>';
+  box.querySelectorAll(".opt").forEach(b => b.onclick = () => answer(b, q));
+}
+function answer(btn, q) {
+  document.querySelectorAll(".opt").forEach(b => {
+    b.disabled = true;
+    if (b.dataset.o === q.ans) b.classList.add("right");
+  });
+  if (btn.dataset.o === q.ans) score++; else btn.classList.add("wrong");
+  $("fb").innerHTML = '<p class="meta">' + esc(q.full) + '</p><button onclick="qi++;showQ()">Next</button>';
+}
+
+/* ---------- 6. tabs and buttons ---------- */
+function showTab(name) {
+  ["summary", "cards", "quizTab"].forEach(id => $(id).classList.toggle("hidden", id !== name));
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+}
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+function clearAll() { $("notes").value = ""; $("results").classList.add("hidden"); $("msg").textContent = ""; }
+
+function loadSample() {
+  $("notes").value =
+    "Photosynthesis is the process by which green plants make their own food using sunlight. " +
+    "It takes place mainly in the leaves, inside tiny structures called chloroplasts. " +
+    "Chloroplasts contain a green pigment called chlorophyll, which absorbs sunlight. " +
+    "During photosynthesis, plants absorb carbon dioxide from the air through small pores called stomata. " +
+    "The roots absorb water from the soil and send it to the leaves. " +
+    "Using the energy from sunlight, the plant converts carbon dioxide and water into glucose and oxygen. " +
+    "Glucose is used by the plant for energy and growth, and extra glucose is stored as starch. " +
+    "Oxygen is released into the air through the stomata, and animals depend on this oxygen to breathe. " +
+    "Photosynthesis is important because it provides food for almost all living things and keeps the oxygen level in the air stable. " +
+    "Without sunlight, chlorophyll cannot work, and the plant cannot make glucose.";
+}
+</script>
+</body>
+</html>
